@@ -7,6 +7,40 @@ import pytest
 from torch_stoi import NegSTOILoss
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("dyn_range", [40, 0])
+def test_remove_silent_frames(device, dyn_range):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA is unavailable")
+
+    # Non-overlapping frames let us check the packed signals directly.
+    frames = torch.arange(32, device=device)
+    keep = torch.stack([frames % 3 != 0, frames == 31, frames >= 0])
+    samples = torch.arange(1, 65, device=device, dtype=torch.float).view(32, 2)
+    x = (samples * keep.unsqueeze(-1)).requires_grad_()
+    if dyn_range == 0:
+        keep.zero_()  # No frame exceeds the peak energy.
+    # Discarded estimates must not leak into the zero padding.
+    y = torch.randn_like(x).masked_fill(~keep.unsqueeze(-1), float("nan"))
+    y.requires_grad_()
+
+    x_out, y_out, mask = NegSTOILoss.remove_silent_frames(
+        x.flatten(1), y.flatten(1), dyn_range, torch.ones(2, device=device), 2, 2
+    )
+    assert torch.equal(mask, keep.long())
+    for source, output in [(x, x_out), (y, y_out)]:
+        expected = torch.zeros_like(source)
+        for i, active in enumerate(keep):
+            selected = source[i, active]
+            expected[i, : len(selected)] = selected
+        expected = expected.flatten(1)
+        assert torch.equal(output, expected)
+        grad = torch.randn_like(output)
+        (actual_grad,) = torch.autograd.grad(output, source, grad)
+        (expected_grad,) = torch.autograd.grad(expected, source, grad)
+        assert torch.equal(actual_grad, expected_grad)
+
+
 @pytest.mark.parametrize("sample_rate", [8000, 10000, 16000])
 @pytest.mark.parametrize("use_vad", [True, False])
 @pytest.mark.parametrize("extended", [True, False])
