@@ -260,16 +260,12 @@ class NegSTOILoss(nn.Module):
         mask = (x_energies.amax(2, keepdim=True) - dyn_range - x_energies) < 0
         mask = mask.squeeze(1)
 
-        # Remove silent frames and pad with zeroes
-        x_frames = x_frames.permute(0, 2, 1)
-        y_frames = y_frames.permute(0, 2, 1)
-        x_frames = _mask_audio(x_frames, mask)
-        y_frames = _mask_audio(y_frames, mask)
+        x_frames, y_frames = _mask_audio(
+            x_frames.transpose(1, 2), y_frames.transpose(1, 2), mask
+        )
 
         x_sil = _overlap_and_add(x_frames, hop)
         y_sil = _overlap_and_add(y_frames, hop)
-        x_frames = x_frames.permute(0, 2, 1)
-        y_frames = y_frames.permute(0, 2, 1)
 
         return x_sil, y_sil, mask.long()
 
@@ -326,8 +322,16 @@ def _overlap_and_add(x_frames, hop):
     return signal
 
 
-def _mask_audio(x, mask):
-    masked_audio = torch.stack(
-        [pad(xi[mi], (0, 0, 0, len(xi) - mi.sum())) for xi, mi in zip(x, mask)]
+def _mask_audio(x, y, mask):
+    """Pack active frames in time order and zero-pad both signals."""
+    # Give silent frames a key past the end. Active keys stay unique, so
+    # even an unstable sort preserves their order.
+    num_frames = mask.size(1)
+    positions = torch.arange(num_frames, device=mask.device).expand_as(mask)
+    keys, order = positions.masked_fill(~mask, num_frames).sort(dim=1)
+    order = order.unsqueeze(-1).expand_as(x)
+    padding = (keys == num_frames).unsqueeze(-1)
+    return (
+        x.gather(1, order).masked_fill_(padding, 0),
+        y.gather(1, order).masked_fill_(padding, 0),
     )
-    return masked_audio
